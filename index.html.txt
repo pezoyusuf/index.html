@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>İyi ki doğdun aşkım</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #040203;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Consolas", "Courier New", monospace;
+    }
+    canvas {
+      display: block;
+      max-width: 100vw;
+      max-height: 100vh;
+      box-shadow: 0 0 50px rgba(255, 105, 170, 0.16);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c" width="540" height="960"></canvas>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById("c");
+      const ctx = canvas.getContext("2d", { alpha: false });
+
+      const BASE_W = 540;
+      const BASE_H = 960;
+      const CELL_W = 6;
+      const CELL_H = 8;
+      const COLS = Math.floor(BASE_W / CELL_W);
+      const ROWS = Math.floor(BASE_H / CELL_H);
+      const COUNT = COLS * ROWS;
+
+      canvas.width = BASE_W;
+      canvas.height = BASE_H;
+
+      function resize() {
+        const s = Math.min(window.innerWidth / BASE_W, window.innerHeight / BASE_H);
+        canvas.style.width = Math.floor(BASE_W * s) + "px";
+        canvas.style.height = Math.floor(BASE_H * s) + "px";
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      const BG = [4, 2, 3];
+      const TAU = Math.PI * 2;
+      const INTRO_S = 2.5;
+      const LOOP_S = 11.0;
+
+      const RAMPS = [
+        " .,:;~",
+        ".,:;+*#",
+        ".,:;+*",
+        ".:+*",
+        ".:;+*",
+        ".:+*",
+        ".+*",
+        "=+*"
+      ];
+
+      const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+      const smoothstep = (lo, hi, x) => {
+        const t = clamp((x - lo) / (hi - lo), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const mix = (a, b, t) => [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t
+      ];
+      const hash = (x, y, s) => {
+        const h = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453;
+        return h - Math.floor(h);
+      };
+      const vnoise = (x, y, s) => {
+        const xi = Math.floor(x), yi = Math.floor(y);
+        const fx = smoothstep(0, 1, x - xi), fy = smoothstep(0, 1, y - yi);
+        const t = hash(xi, yi, s) * (1 - fx) + hash(xi + 1, yi, s) * fx;
+        const b = hash(xi, yi + 1, s) * (1 - fx) + hash(xi + 1, yi + 1, s) * fx;
+        return t + (b - t) * fy;
+      };
+      const fbm = (x, y, oct, s) => {
+        let sum = 0, amp = 0.5, norm = 0;
+        for (let i = 0; i < oct; i++) {
+          sum += amp * vnoise(x, y, s + i);
+          norm += amp;
+          x = x * 2.03 + 1.7;
+          y = y * 2.03 + 9.2;
+          amp *= 0.5;
+        }
+        return sum / norm;
+      };
+      const seededRandom = (seed) => {
+        let s = seed >>> 0;
+        return () => {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+      };
+      const rng = seededRandom(11);
+
+      const bezier = (p0, p1, p2, p3, t) => {
+        const u = 1 - t;
+        return [
+          u*u*u*p0[0] + 3*u*u*t*p1[0] + 3*u*t*t*p2[0] + t*t*t*p3[0],
+          u*u*u*p0[1] + 3*u*u*t*p1[1] + 3*u*t*t*p2[1] + t*t*t*p3[1],
+          u*u*u*p0[2] + 3*u*u*t*p1[2] + 3*u*t*t*p2[2] + t*t*t*p3[2]
+        ];
+      };
+
+      const bufR = new Float32Array(COUNT);
+      const bufG = new Float32Array(COUNT);
+      const bufB = new Float32Array(COUNT);
+      const bufLuma = new Float32Array(COUNT);
+      const bufKind = new Uint8Array(COUNT);
+
+      function splat(x, y, r, g, b, kind, weight) {
+        if (weight === undefined) weight = 1;
+        const cx = Math.floor(x * COLS);
+        const cy = Math.floor(y * ROWS);
+        if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS) return;
+        const idx = cy * COLS + cx;
+        bufR[idx] += r * weight;
+        bufG[idx] += g * weight;
+        bufB[idx] += b * weight;
+        const lum = (r * 0.3 + g * 0.59 + b * 0.11) * weight;
+        if (lum > bufLuma[idx]) {
+          bufLuma[idx] = lum;
+          bufKind[idx] = kind;
+        }
+      }
+
+      function rotY(p, pivot, a) {
+        const dx = p[0] - pivot[0];
+        const dz = p[2] - pivot[2];
+        const c = Math.cos(a), s = Math.sin(a);
+        return [pivot[0] + dx * c + dz * s, p[1], pivot[2] - dx * s + dz * c];
+      }
+
+      const smokeN0 = new Float32Array(COUNT);
+      const smokeN1 = new Float32Array(COUNT);
+      const smokeAura = new Float32Array(COUNT);
+      const smokeTint = new Float32Array(COUNT);
+      for (let row = 0; row < ROWS; row++) {
+        const y = (row + 0.5) / ROWS * 1.78;
+        for (let col = 0; col < COLS; col++) {
+          const x = (col + 0.5) / COLS;
+          const idx = row * COLS + col;
+          const w1 = fbm(x * 1.6, y * 1.6, 3, 21);
+          const w2 = fbm(x * 1.6 + 5.2, y * 1.6 + 1.3, 3, 23);
+          smokeN0[idx] = fbm(x * 1.8 + 1.4 * w1, y * 0.7 + 1.2 * w2, 3, 25);
+          smokeN1[idx] = fbm(x * 2.4 + 1.6 * w2, y * 0.55 - 0.8 * w1, 3, 29);
+          smokeTint[idx] = fbm(x * 2.0 + 9.0, y * 2.0, 2, 43);
+          const d1 = Math.hypot(x - 0.53, (y - 0.59) * 0.85);
+          const d2 = Math.hypot(x - 0.29, (y - 1.13) * 0.85);
+          const d3 = Math.hypot(x - 0.69, (y - 1.31) * 0.85);
+          const a = Math.exp(-d1 * d1 * 12) + Math.exp(-d2 * d2 * 14) + Math.exp(-d3 * d3 * 22);
+          smokeAura[idx] = Math.min(1, a);
+        }
+      }
+
+      const STEMS = [
+        [[0.54, 0.38, 0], [0.56, 0.56, 0], [0.60, 0.78, 0], [0.61, 0.99, 0]],
+        [[0.33, 0.64, 0.03], [0.44, 0.76, 0.02], [0.56, 0.88, 0], [0.59, 0.99, 0]],
+        [[0.69, 0.74, 0.02], [0.68, 0.82, 0.01], [0.65, 0.90, 0], [0.62, 0.99, 0]]
+      ];
+      const LEAVES = [
+        { p: [[0.55, 0.48, 0], [0.68, 0.42, 0.02], [0.82, 0.40, 0.01], [0.95, 0.34, -0.02]], w: 0.038 },
+        { p: [[0.58, 0.75, 0], [0.72, 0.68, -0.01], [0.85, 0.64, 0.02], [0.97, 0.56, 0.03]], w: 0.034 },
+        { p: [[0.56, 0.83, 0], [0.43, 0.79, 0.02], [0.30, 0.75, 0.03], [0.17, 0.68, 0.01]], w: 0.034 },
+        { p: [[0.60, 0.90, 0], [0.68, 0.82, 0.02], [0.78, 0.78, 0.03], [0.90, 0.74, 0.02]], w: 0.028 }
+      ];
+
+      const FIBER_TARGETS = [
+        [0.53, 0.36], [0.33, 0.65], [0.69, 0.74], [0.93, 0.35], [0.96, 0.58], [0.12, 0.72],
+        [0.10, 0.52], [0.88, 0.50], [0.42, 0.46], [0.82, 0.76], [0.58, 0.42], [0.45, 0.58]
+      ];
+      const FIBER_COLORS = [[214, 240, 180], [255, 238, 204], [255, 214, 168], [255, 192, 212]];
+      const fibers = Array.from({ length: 60 }, (_, i) => {
+        const tgt = FIBER_TARGETS[i % FIBER_TARGETS.length];
+        return {
+          p0: [0.60 + (rng() - 0.5) * 0.03, 0.99, (rng() - 0.5) * 0.04],
+          p1: [0.60 + (rng() - 0.5) * 0.14, 0.80 - rng() * 0.15, (rng() - 0.5) * 0.05],
+          p2: [tgt[0] + (rng() - 0.5) * 0.12, tgt[1] + 0.08 + rng() * 0.1, (rng() - 0.5) * 0.05],
+          p3: [tgt[0] + (rng() - 0.5) * 0.04, tgt[1] + (rng() - 0.5) * 0.04, (rng() - 0.5) * 0.04],
+          col: FIBER_COLORS[Math.floor(rng() * FIBER_COLORS.length)],
+          start: rng() * 0.6,
+          len: 0.7 + rng() * 0.7,
+          phase: rng() * TAU
+        };
+      });
+
+      const LILIES = [
+        { cx: 0.53, cy: 0.34, size: 0.25, t0: 0.7, t1: 2.3, rot: 0.14 },
+        { cx: 0.29, cy: 0.63, size: 0.23, t0: 0.4, t1: 2.0, rot: 0.42 }
+      ];
+
+      const sparks = Array.from({ length: 100 }, () => ({
+        x: 0.12 + rng() * 0.76,
+        y: 0.12 + rng() * 0.72,
+        rate: 1 + Math.floor(rng() * 3),
+        off: rng() * TAU,
+        start: 1.5 + rng() * 0.8
+      }));
+
+      function drawLily(lily, seconds, phase, sway) {
+        const span = lily.t1 - lily.t0;
+        const fill = clamp((seconds - lily.t0) / span * 1.25, 0, 1.6);
+        if (fill <= 0) return 0;
+        const bloom = smoothstep(lily.t0 + 0.25 * span, lily.t1, seconds) * (1 - 0.03 * (1 - Math.cos(phase + lily.rot)));
+        const glow = 1 + 0.08 * Math.sin(phase + lily.rot);
+
+        const cx = lily.cx + Math.sin(sway) * 0.015;
+        const cy = lily.cy;
+
+        for (let k = 0; k < 6; k++) {
+          const isSepal = k % 2 === 1;
+          const baseA = TAU * k / 6 + lily.rot + sway * 0.4;
+          const wScale = isSepal ? 0.24 : 0.31;
+          const sSteps = 32;
+          const vSteps = 10;
+
+          for (let si = 0; si <= sSteps; si++) {
+            const s = si / sSteps;
+            const head = Math.exp(-Math.pow((fill - s - 0.08) / 0.08, 2)) * 1.4;
+            const vis = smoothstep(s, s + 0.16, fill) + head;
+            if (vis < 0.02) continue;
+
+            const shape = Math.pow(Math.max(Math.sin(Math.PI * Math.pow(0.07 + 0.93 * s, 0.95)), 0), 0.8);
+            const rLen = s * lily.size * (0.35 + 0.65 * bloom);
+
+            for (let vi = 0; vi <= vSteps; vi++) {
+              const v = (vi / vSteps) * 2 - 1;
+              const av = Math.abs(v);
+              const px = rLen * Math.cos(baseA) - (v * shape * wScale * lily.size) * Math.sin(baseA);
+              const py = (rLen * Math.sin(baseA) + (v * shape * wScale * lily.size) * Math.cos(baseA)) * 0.62;
+
+              let col = mix([242, 98, 162], [208, 46, 124], Math.exp(-Math.pow((av - 0.45) / 0.26, 2)) * 0.75);
+              const midrib = Math.exp(-Math.pow(v / 0.09, 2)) * (1 - s * 0.6);
+              const throat = smoothstep(0.32, 0.04, s);
+              const rim = Math.max(smoothstep(0.88, 1.0, av), smoothstep(0.92, 1.0, s));
+              col = mix(col, [255, 196, 218], midrib * 0.65);
+              col = mix(col, [255, 232, 224], throat * 0.9);
+              col = mix(col, [255, 228, 242], rim);
+
+              const lum = (0.45 + 0.55 * bloom * bloom) * glow * vis * (0.65 + 0.7 * rim + 0.4 * midrib + 0.3 * throat);
+              splat(cx + px, cy + py * 0.95, col[0], col[1], col[2], 1, lum * 0.38);
+            }
+          }
+        }
+
+        if (bloom > 0.15) {
+          for (let k = 0; k < 6; k++) {
+            const a = TAU * (k + 0.5) / 6 + lily.rot + sway * 0.5;
+            const reach = lily.size * 0.68 * (0.35 + 0.65 * bloom);
+            for (let t = 0.05; t <= 1; t += 0.06) {
+              const fx = cx + Math.cos(a) * reach * t;
+              const fy = cy + Math.sin(a) * reach * t * 0.55 - t * 0.04;
+              splat(fx, fy, 255, 230, 222, 3, glow * 0.75);
+            }
+            const ax = cx + Math.cos(a) * reach;
+            const ay = cy + Math.sin(a) * reach * 0.55 - 0.04;
+            splat(ax, ay, 232, 150, 72, 4, glow * 2.0);
+            splat(ax + 0.006, ay, 178, 52, 88, 4, glow * 1.4);
+          }
+        }
+        return bloom;
+      }
+
+      function drawBud(seconds, sway) {
+        const fill = clamp((seconds - 0.6) / 1.3 * 1.2, 0, 1.5);
+        if (fill <= 0) return;
+        const bx = 0.69 + Math.sin(sway) * 0.01;
+        const by = 0.74;
+        for (let si = 0; si <= 24; si++) {
+          const s = si / 24;
+          const vis = smoothstep(s, s + 0.14, fill);
+          if (vis < 0.02) continue;
+          const r = 0.032 * Math.pow(Math.
